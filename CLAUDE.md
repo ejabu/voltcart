@@ -40,7 +40,7 @@ A single Node process serves both the JSON API and the SPA. Don't split it into 
 
 ## Deployment (Render)
 
-- Live at {{LIVE_URL}}. Render service `{{RENDER_SERVICE_ID}}` (Ohio region, next to Neon us-east-2). GitHub remote `{{GITHUB_REPO}}`, branch `main`. Production database `voltcart`, dev database `voltcart_dev`, same Neon project.
+- Live at https://voltcart-0sg9.onrender.com. Render service `srv-dc6qmmei0phs73fp1vdg` (Ohio region, next to Neon us-east-2). GitHub remote `https://github.com/ejabu/voltcart`, branch `main`. Production database `voltcart`, dev database `voltcart_dev`, same Neon project.
 - Services created through the Render API don't redeploy on push until GitHub is connected in the Render dashboard. After pushing, trigger a deploy with the skill's `render.mjs deploy <service-id> --wait`.
 - Don't set `NODE_ENV=production` on Render: `npm ci` would skip devDependencies and the Vite build would fail.
 - `trust proxy` is 3 hops (client → Cloudflare → Render load balancer). If the hosting path changes, set `EXPOSE_IP_DEBUG=1`, compare `/api/debug/ip` with your public IP, set `TRUST_PROXY_HOPS`, then remove `EXPOSE_IP_DEBUG`.

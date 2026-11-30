@@ -64,7 +64,9 @@ const byCat = await call(`/api/products?category=${encodeURIComponent(categories
 check(byCat.json?.length > 0 && byCat.json.every((p) => p.category === categories[0]), 'category filter');
 const asc = (await call('/api/products?sort=price-asc')).json ?? [];
 check(asc.every((p, i) => i === 0 || asc[i - 1].minPrice <= p.minPrice), 'sort=price-asc is ascending');
-const evilSort = await call(`/api/products?sort=${encodeURIComponent('id; DROP TABLE products')}`);
+// Raw SQL in the sort param must be ignored. (Render's Cloudflare WAF 403s
+// anything containing "DROP TABLE" before it reaches the app.)
+const evilSort = await call(`/api/products?sort=${encodeURIComponent('p.price desc, (select 1)')}`);
 check(evilSort.status === 200 && evilSort.json?.length === products.length, 'unknown sort falls back safely');
 // No catalog text contains "_", so an unescaped wildcard would match everything.
 const wildcard = await call('/api/products?search=_');
