@@ -3,6 +3,7 @@
 // transactions: needed to lock variant rows, check stock and decrement it
 // atomically when an order is placed.
 import { Pool } from '@neondatabase/serverless';
+import { getMigrations } from 'better-auth/db/migration';
 import { products as seedProducts } from './seed-products.js';
 
 if (!process.env.DATABASE_URL) {
@@ -39,7 +40,14 @@ export async function withTransaction(fn) {
 // one-off data migrations, and seeds the catalog once. Make all schema
 // changes here (CREATE ... IF NOT EXISTS, ALTER ... ADD COLUMN IF NOT EXISTS),
 // not in separate migration files.
-export async function migrate() {
+//
+// authOptions: the Better Auth config. Its tables ("user", session,
+// account, verification) are created or extended first by Better Auth's
+// own diffing migrator, because orders.user_id references "user".
+export async function migrate(authOptions) {
+  const { runMigrations } = await getMigrations(authOptions);
+  await runMigrations();
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS products (
       id            text PRIMARY KEY,
@@ -76,6 +84,7 @@ export async function migrate() {
     CREATE TABLE IF NOT EXISTS orders (
       id            text PRIMARY KEY,
       customer_id   text NOT NULL,
+      user_id       text REFERENCES "user"(id) ON DELETE SET NULL,
       status        text NOT NULL DEFAULT 'placed' CHECK (status IN ('placed', 'cancelled')),
       shipping      jsonb NOT NULL,
       payment       jsonb NOT NULL DEFAULT '{}',
@@ -84,7 +93,11 @@ export async function migrate() {
       created_at    timestamptz NOT NULL DEFAULT now(),
       cancelled_at  timestamptz
     );
+    -- Signed-in shoppers own orders by user_id; guests by the anonymous
+    -- browser id (customer_id) while user_id is null.
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id text REFERENCES "user"(id) ON DELETE SET NULL;
     CREATE INDEX IF NOT EXISTS orders_customer_idx ON orders (customer_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS orders_user_idx ON orders (user_id, created_at DESC) WHERE user_id IS NOT NULL;
 
     -- product_name, variant_label, sku and unit_price are snapshots taken
     -- at purchase time, so later catalog edits don't rewrite past orders.

@@ -8,8 +8,10 @@
 // It places real orders with customer ids starting "smoke-", fires parallel
 // orders for all remaining units of one variant to prove the server can't
 // oversell, cancels what it ordered (which restores stock) and, when
-// DATABASE_URL points at the same database, deletes its rows. It uses about
-// 12 of the 20 writes per 15 minutes the rate limiter allows per IP.
+// DATABASE_URL points at the same database, deletes its rows. It also signs
+// up a smoke-…@example.com user and exercises sessions. It uses about 15 of
+// the 20 store writes and 8 of the 30 auth POSTs per 15 minutes the rate
+// limiters allow per IP, so restart the server before a second local run.
 import { calcTotals } from '../src/utils/pricing.js';
 import { STORE } from '../src/config/domain.js';
 
@@ -23,17 +25,27 @@ function check(ok, label, detail = '') {
   if (!ok) failures++;
 }
 
-async function call(path, { method = 'GET', body, customer = `${run}-a`, raw } = {}) {
+async function call(path, { method = 'GET', body, customer = `${run}-a`, raw, cookie, origin } = {}) {
   const res = await fetch(base + path, {
     method,
-    headers: { 'X-Customer-Id': customer, ...(body !== undefined || raw ? { 'Content-Type': 'application/json' } : {}) },
+    headers: {
+      'X-Customer-Id': customer,
+      ...(body !== undefined || raw ? { 'Content-Type': 'application/json' } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(origin ? { Origin: origin } : {}),
+    },
     body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined),
   });
   const text = await res.text();
   let json = null;
   try { json = JSON.parse(text); } catch { /* not JSON */ }
-  return { status: res.status, json, text, headers: res.headers };
+  // "name=value; name2=value2" from Set-Cookie, ready to send back.
+  const cookies = res.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+  return { status: res.status, json, text, headers: res.headers, cookies };
 }
+
+// Better Auth endpoints, sent from the app's own origin like the browser does.
+const authCall = (path, opts = {}) => call('/api/auth' + path, { origin: base, method: opts.body ? 'POST' : 'GET', ...opts });
 
 const shipping = {
   name: 'Smoke Test', email: 'smoke@example.com', phone: '+1 555 0100',
@@ -158,6 +170,64 @@ check(restoredScarce?.stock === scarce.stock, 'cancelling restores scarce stock'
 const restoredPlenty = (await getProduct(plenty.productId)).variants.find((v) => v.id === plenty.id);
 check(restoredPlenty?.stock === plenty.stock, 'cancelling restores plentiful stock', restoredPlenty?.stock);
 
+// -------------------------------------------------------- auth + sessions
+// Uses ~3 store writes and ~8 of the 30 auth POSTs per 15 minutes.
+const email = `${run}@example.com`;
+const password = 'Smoke-pass-1234';
+const signUp = await authCall('/sign-up/email', { body: { name: 'Smoke Shopper', email, password } });
+check(signUp.status === 200 && signUp.json?.user?.email === email && /session_token=/.test(signUp.cookies), 'sign-up creates user + session cookie', `${signUp.status} ${signUp.text.slice(0, 120)}`);
+const cookieA = signUp.cookies;
+const setCookie = signUp.headers.getSetCookie().find((c) => c.includes('session_token=')) ?? '';
+check(/HttpOnly/i.test(setCookie) && /SameSite=Lax/i.test(setCookie), 'session cookie is HttpOnly + SameSite=Lax', setCookie.replace(/=[^;]+/, '=…'));
+if (isRemote) check(/Secure/i.test(setCookie), 'session cookie is Secure over https');
+
+const dupe = await authCall('/sign-up/email', { body: { name: 'Again', email, password } });
+check(dupe.status >= 400 && dupe.status < 500, 'duplicate email sign-up rejected', dupe.status);
+const evil = await authCall('/sign-in/email', { body: { email, password }, origin: 'https://evil.example' });
+check(evil.status === 403, 'sign-in from an untrusted origin -> 403', evil.status);
+const shortPw = await authCall('/sign-up/email', { body: { name: 'Short', email: `${run}-short@example.com`, password: 'short' } });
+check(shortPw.status === 400, 'password under 8 chars rejected', shortPw.status);
+
+const sessionA = await authCall('/get-session', { cookie: cookieA });
+check(sessionA.json?.user?.email === email, 'get-session returns the user');
+
+// Guest order from one browser, then that browser signs in and claims it.
+const guestCustomer = `${run}-auth`;
+const guestOrder = await call('/api/orders', { method: 'POST', customer: guestCustomer, body: orderBody([{ id: plenty.id, qty: 1 }]) });
+check(guestOrder.status === 201, 'guest order placed', guestOrder.status);
+const claimAnon = await call('/api/account/claim-orders', { method: 'POST', customer: guestCustomer });
+check(claimAnon.status === 401, 'claiming orders needs a session', claimAnon.status);
+const claim = await call('/api/account/claim-orders', { method: 'POST', customer: guestCustomer, cookie: cookieA });
+check(claim.status === 200 && claim.json?.claimed === 1, 'sign-in claims the browser’s guest orders', JSON.stringify(claim.json));
+const otherDevice = await call('/api/orders', { customer: `${run}-device2`, cookie: cookieA });
+check(otherDevice.json?.some((o) => o.id === guestOrder.json?.id), 'account sees the order from another device');
+const guestAfter = await call('/api/orders', { customer: guestCustomer });
+check(Array.isArray(guestAfter.json) && !guestAfter.json.some((o) => o.id === guestOrder.json?.id), 'signed-out browser no longer sees the claimed order');
+
+const wrongPw = await authCall('/sign-in/email', { body: { email, password: 'not-the-password' } });
+check(wrongPw.status === 401, 'wrong password -> 401', wrongPw.status);
+const signIn = await authCall('/sign-in/email', { body: { email, password } });
+check(signIn.status === 200 && /session_token=/.test(signIn.cookies), 'sign-in creates a second session', signIn.status);
+const cookieB = signIn.cookies;
+
+const sessions = await authCall('/list-sessions', { cookie: cookieA });
+check(sessions.json?.length === 2, 'list-sessions shows both devices', sessions.json?.length);
+const revoke = await authCall('/revoke-other-sessions', { body: {}, cookie: cookieB });
+check(revoke.status === 200, 'revoke other sessions', revoke.status);
+const revokedA = await authCall('/get-session', { cookie: cookieA });
+check(revokedA.status === 200 && revokedA.json === null, 'revoked session is signed out immediately', revokedA.text.slice(0, 80));
+const ordersAsRevoked = await call('/api/orders', { customer: `${run}-device2`, cookie: cookieA });
+check(Array.isArray(ordersAsRevoked.json) && ordersAsRevoked.json.length === 0, 'revoked cookie no longer reads account orders', ordersAsRevoked.json?.length);
+
+if (guestOrder.status === 201) {
+  const c = await call(`/api/orders/${guestOrder.json.id}/cancel`, { method: 'POST', customer: `${run}-device3`, cookie: cookieB });
+  check(c.status === 200 && c.json?.status === 'cancelled', 'account cancels its order from any device', `${c.status} ${c.json?.error}`);
+}
+const out = await authCall('/sign-out', { body: {}, cookie: cookieB });
+check(out.status === 200, 'sign-out', out.status);
+const afterOut = await authCall('/get-session', { cookie: cookieB });
+check(afterOut.json === null, 'session gone after sign-out');
+
 // --------------------------------------------------------- production only
 if (isRemote || process.argv.includes('--prod')) {
   const page = await call('/orders');
@@ -183,8 +253,10 @@ if (process.env.DATABASE_URL && !process.argv.includes('--keep')) {
           GROUP BY i.variant_id) x
     WHERE v.id = x.variant_id`);
   const { rowCount } = await pool.query("DELETE FROM orders WHERE customer_id LIKE 'smoke-%'");
+  // Sessions and accounts cascade with the user.
+  const users = await pool.query(`DELETE FROM "user" WHERE email LIKE 'smoke-%@example.com'`);
   await pool.end();
-  console.log(`\n       deleted ${rowCount} smoke-test orders via DATABASE_URL${isRemote ? ' (if this is not the deployed database, the remote rows stay cancelled)' : ''}`);
+  console.log(`\n       deleted ${rowCount} smoke-test orders and ${users.rowCount} users via DATABASE_URL${isRemote ? ' (if this is not the deployed database, the remote rows stay cancelled)' : ''}`);
 }
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll checks passed');

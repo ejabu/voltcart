@@ -9,6 +9,11 @@ import Checkout from './pages/Checkout';
 import OrderDetail from './pages/OrderDetail';
 import Orders from './pages/Orders';
 import Wishlist from './pages/Wishlist';
+import SignIn from './pages/SignIn';
+import SignUp from './pages/SignUp';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
+import Account from './pages/Account';
 import NotFound from './pages/NotFound';
 
 function ScrollToTop() {
@@ -33,6 +38,11 @@ export default function App() {
           <Route path="/orders" element={<Orders />} />
           <Route path="/orders/:id" element={<OrderDetail />} />
           <Route path="/wishlist" element={<Wishlist />} />
+          <Route path="/signin" element={<SignIn />} />
+          <Route path="/signup" element={<SignUp />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
+          <Route path="/account" element={<Account />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>

@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import helmet from 'helmet';
 import { migrate, pool } from './db.js';
+import { auth, mountAuth } from './auth.js';
 import { api } from './api.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 const port = Number(process.env.PORT) || 5173;
 
-await migrate();
+await migrate(auth.options);
 
 const app = express();
 app.disable('x-powered-by');
@@ -31,6 +32,9 @@ if (isProd) {
   app.use(helmet());
 }
 
+// Better Auth handles /api/auth/* itself and needs the raw body, so it is
+// mounted before the JSON parser and the store API.
+mountAuth(app);
 app.use('/api', express.json({ limit: '100kb' }), api);
 
 if (isProd) {

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { pool, withTransaction, VARIANT_COLUMNS } from './db.js';
+import { getSessionUser } from './auth.js';
 import { STORE, variantLabel } from '../src/config/domain.js';
 import { calcTotals, normalizePromo, PROMOS } from '../src/utils/pricing.js';
 
@@ -50,12 +51,29 @@ const readLimiter = rateLimit({
 });
 api.use(readLimiter);
 
-// No login: each browser sends an anonymous id (src/services/api.js) and
-// orders are scoped to it.
+// Every browser sends an anonymous id (src/services/api.js). Requiring this
+// custom header also forces a CORS preflight on cross-site requests, which
+// fails (no CORS is enabled), so cookie-authenticated writes can't be forged.
 function customerId(req) {
   const id = req.get('x-customer-id') ?? '';
   if (!/^[a-zA-Z0-9-]{8,64}$/.test(id)) throw new HttpError(400, 'Missing or invalid customer id.');
   return id;
+}
+
+// Who is asking: the anonymous browser id plus the signed-in user, if any.
+async function getViewer(req) {
+  const customer = customerId(req);
+  const user = await getSessionUser(req);
+  return { customer, userId: user?.id ?? null };
+}
+
+// Orders a viewer may see and cancel. Signed in: their account's orders.
+// Guest: this browser's orders that no account has claimed yet (so signing
+// out on a shared computer hides the account's orders).
+function ownerFilter(viewer, nextParam) {
+  return viewer.userId
+    ? { sql: `o.user_id = $${nextParam}`, params: [viewer.userId] }
+    : { sql: `o.customer_id = $${nextParam} AND o.user_id IS NULL`, params: [viewer.customer] };
 }
 
 // ----------------------------------------------------------------- catalog
@@ -147,17 +165,30 @@ const ORDER_SELECT = `
   FROM orders o`;
 
 api.get('/orders', route(async (req, res) => {
+  const owner = ownerFilter(await getViewer(req), 1);
   const { rows } = await pool.query(
-    `${ORDER_SELECT} WHERE o.customer_id = $1 ORDER BY o.created_at DESC LIMIT 100`,
-    [customerId(req)]
+    `${ORDER_SELECT} WHERE ${owner.sql} ORDER BY o.created_at DESC LIMIT 100`,
+    owner.params
   );
   res.json(rows);
 }));
 
 api.get('/orders/:id', route(async (req, res) => {
-  const { rows } = await pool.query(`${ORDER_SELECT} WHERE o.id = $1 AND o.customer_id = $2`, [req.params.id, customerId(req)]);
+  const owner = ownerFilter(await getViewer(req), 2);
+  const { rows } = await pool.query(`${ORDER_SELECT} WHERE o.id = $1 AND ${owner.sql}`, [req.params.id, ...owner.params]);
   if (!rows[0]) throw new HttpError(404, 'Not found.');
   res.json(rows[0]);
+}));
+
+// After signing in, attach this browser's guest orders to the account.
+api.post('/account/claim-orders', writeLimiter, route(async (req, res) => {
+  const viewer = await getViewer(req);
+  if (!viewer.userId) throw new HttpError(401, 'Please sign in.');
+  const { rowCount } = await pool.query(
+    'UPDATE orders SET user_id = $1 WHERE customer_id = $2 AND user_id IS NULL',
+    [viewer.userId, viewer.customer]
+  );
+  res.json({ claimed: rowCount });
 }));
 
 function parseOrderInput(body) {
@@ -214,7 +245,7 @@ function parseOrderInput(body) {
 }
 
 api.post('/orders', writeLimiter, route(async (req, res) => {
-  const customer = customerId(req);
+  const viewer = await getViewer(req);
   const input = parseOrderInput(req.body);
 
   const order = await withTransaction(async (db) => {
@@ -254,9 +285,9 @@ api.post('/orders', writeLimiter, route(async (req, res) => {
 
     const id = 'VC-' + randomBytes(5).toString('hex').toUpperCase();
     await db.query(
-      `INSERT INTO orders (id, customer_id, shipping, payment, totals, promo_code)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [id, customer, input.shipping, input.payment, totals, input.promoCode]
+      `INSERT INTO orders (id, customer_id, user_id, shipping, payment, totals, promo_code)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [id, viewer.customer, viewer.userId, input.shipping, input.payment, totals, input.promoCode]
     );
     await db.query(
       `INSERT INTO order_items (order_id, line_no, variant_id, product_id, product_name, variant_label, sku, unit_price, qty)
@@ -285,11 +316,11 @@ api.post('/orders', writeLimiter, route(async (req, res) => {
 // Cancelling puts the units back in stock. Orders have no fulfilment
 // status yet, so any placed order can be cancelled.
 api.post('/orders/:id/cancel', writeLimiter, route(async (req, res) => {
-  const customer = customerId(req);
+  const owner = ownerFilter(await getViewer(req), 2);
   await withTransaction(async (db) => {
     const { rows } = await db.query(
-      'SELECT status FROM orders WHERE id = $1 AND customer_id = $2 FOR UPDATE',
-      [req.params.id, customer]
+      `SELECT o.status FROM orders o WHERE o.id = $1 AND ${owner.sql} FOR UPDATE`,
+      [req.params.id, ...owner.params]
     );
     if (!rows[0]) throw new HttpError(404, 'Not found.');
     if (rows[0].status !== 'placed') throw new HttpError(409, 'This order is already cancelled.');

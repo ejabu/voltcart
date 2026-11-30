@@ -4,9 +4,17 @@ import { getOrders } from '../services/api';
 import { formatPrice } from '../utils/pricing';
 import { formatDateTime } from '../utils/format';
 import Spinner from '../components/Spinner';
+import { useSession } from '../utils/useSession';
 
 export default function Orders() {
-  const orders = useQuery({ queryKey: ['orders'], queryFn: getOrders });
+  const { user } = useSession();
+  // Keyed by user so signing in or out never shows the other view's cache.
+  const orders = useQuery({ queryKey: ['orders', user?.id ?? 'guest'], queryFn: getOrders });
+  const guestHint = !user && (
+    <p className="notice small">
+      Showing orders from this browser only. <Link to="/signin?next=/orders">Sign in</Link> to keep them with your account and see them on every device.
+    </p>
+  );
 
   if (orders.isPending) return <Spinner label="Loading orders…" />;
   if (orders.isError) return <p className="error banner">{orders.error.message}</p>;
@@ -15,8 +23,9 @@ export default function Orders() {
       <div className="empty">
         <p className="empty-emoji">📦</p>
         <h2>No orders yet</h2>
-        <p className="muted">Orders placed from this browser show up here.</p>
+        <p className="muted">{user ? 'Orders you place show up here.' : 'Orders placed from this browser show up here.'}</p>
         <Link to="/" className="btn btn-primary">Start shopping</Link>
+        {!user && <p className="small"><Link to="/signin?next=/orders">Sign in</Link> to see orders from your account.</p>}
       </div>
     );
   }
@@ -24,6 +33,7 @@ export default function Orders() {
   return (
     <>
       <h1>Your orders</h1>
+      {guestHint}
       <ul className="orders">
         {orders.data.map((o) => {
           const count = o.items.reduce((s, i) => s + i.qty, 0);

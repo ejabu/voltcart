@@ -19,3 +19,9 @@ services:
       # Entered in the Render dashboard on first deploy; never committed.
       - key: DATABASE_URL
         sync: false
+      # Better Auth: a new random secret for production (openssl rand -base64 32)
+      # and the public URL of this service. Both entered in the dashboard.
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: BETTER_AUTH_URL
+        sync: false

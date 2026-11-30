@@ -7,6 +7,7 @@ import { formatPrice } from '../utils/pricing';
 import { useCartLines } from '../utils/useCartLines';
 import { usePromo } from '../utils/usePromo';
 import { useCart } from '../context/CartContext';
+import { SESSION_KEY } from '../utils/useSession';
 import OrderSummary from '../components/OrderSummary';
 import Spinner from '../components/Spinner';
 
@@ -20,7 +21,12 @@ export default function Checkout() {
   const queryClient = useQueryClient();
   const [promoCode, setPromoCode] = usePromo();
   const { lines, totals, problems, isPending } = useCartLines(promoCode);
-  const [shipping, setShipping] = useState(EMPTY);
+  // Prefill contact details for signed-in shoppers (the header has already
+  // loaded the session into the cache).
+  const [shipping, setShipping] = useState(() => {
+    const user = queryClient.getQueryData(SESSION_KEY)?.user;
+    return { ...EMPTY, name: user?.name ?? '', email: user?.email ?? '' };
+  });
   const [card, setCard] = useState({ number: '', expiry: '', cvc: '' });
   const [formError, setFormError] = useState('');
   // Set once the order is placed, so clearing the cart doesn't bounce the

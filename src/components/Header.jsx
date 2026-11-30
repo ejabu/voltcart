@@ -3,6 +3,7 @@ import { Link, NavLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { STORE } from '../config/domain';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
+import { useSession } from '../utils/useSession';
 
 export default function Header() {
   const [params] = useSearchParams();
@@ -10,6 +11,7 @@ export default function Header() {
   const navigate = useNavigate();
   const { count } = useCart();
   const wishlist = useWishlist();
+  const { user, isPending } = useSession();
 
   // Keep the box in sync when the URL changes (e.g. "clear filters").
   useEffect(() => {
@@ -50,6 +52,14 @@ export default function Header() {
             🛒 <span className="nav-label">Cart</span>
             {count > 0 && <span className="badge">{count}</span>}
           </NavLink>
+          {!isPending && (user ? (
+            <NavLink to="/account" className="account-link" aria-label={`Account for ${user.name}`}>
+              <span className="avatar" aria-hidden="true">{user.name.trim().charAt(0).toUpperCase()}</span>
+              <span className="nav-label">{user.name.split(' ')[0]}</span>
+            </NavLink>
+          ) : (
+            <NavLink to="/signin">Sign in</NavLink>
+          ))}
         </nav>
       </div>
     </header>

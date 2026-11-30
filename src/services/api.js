@@ -64,3 +64,6 @@ export const getOrders = () => request('/orders');
 export const getOrder = (id) => orNull(request('/orders/' + encodeURIComponent(id)));
 
 export const cancelOrder = (id) => request(`/orders/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+
+// Attach this browser's guest orders to the signed-in account.
+export const claimOrders = () => request('/account/claim-orders', { method: 'POST' });
